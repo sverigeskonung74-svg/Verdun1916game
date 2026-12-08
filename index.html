@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<title>Verdun 1916</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a1a;
+    color: #e0d8c0;
+    font-family: 'Courier New', monospace;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+    overflow: hidden;
+  }
+  #gameContainer {
+    position: relative;
+    width: 900px;
+    height: 600px;
+    border: 4px solid #5a4a32;
+    background: #3d3426;
+    box-shadow: 0 0 30px #000;
+  }
+  canvas { display: block; background: #4a4030; }
+  #startScreen, #winScreen, #gameOverScreen, #questionScreen {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    background: linear-gradient(to bottom, #2c2418, #1a150f);
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    z-index: 10; text-align: center; padding: 30px;
+  }
+  #startScreen h1 {
+    font-size: 72px; color: #c9a66b;
+    text-shadow: 3px 3px 0 #000, 0 0 20px #8b5a2b;
+    letter-spacing: 8px; margin-bottom: 20px;
+  }
+  #startScreen p { font-size: 18px; margin-bottom: 40px; color: #bba882; }
+  button {
+    background: #5a3e22; color: #e8d9b5; border: 3px solid #c9a66b;
+    padding: 12px 30px; font-size: 18px; font-family: inherit;
+    cursor: pointer; transition: 0.2s; margin: 8px; min-width: 280px;
+  }
+  button:hover { background: #7a5530; transform: scale(1.03); }
+  #winScreen, #gameOverScreen, #questionScreen { display: none; }
+  #winScreen h1, #gameOverScreen h1 { font-size: 42px; color: #c9a66b; margin-bottom: 25px; }
+  #questionScreen h2 { font-size: 26px; color: #c9a66b; margin-bottom: 25px; max-width: 750px; line-height: 1.4; }
+  #questionFeedback { font-size: 20px; margin-top: 15px; height: 30px; color: #ff6666; }
+  #hud {
+    position: absolute; top: 10px; left: 10px; font-size: 18px;
+    color: #e8d9b5; text-shadow: 1px 1px 0 #000; z-index: 5;
+  }
+  #levelUp {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    font-size: 64px; color: #ffcc00; text-shadow: 0 0 20px #000;
+    display: none; z-index: 20; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="gameContainer">
+  <div id="startScreen">
+    <h1>VERDUN 1916</h1>
+    <p>Styr med piltangenterna och skjut med space.</p>
+    <button onclick="askQuestion(1)">STARTA SPELET</button>
+  </div>
+
+  <div id="questionScreen">
+    <h2 id="questionText"></h2>
+    <div id="options"></div>
+    <div id="questionFeedback"></div>
+  </div>
+
+  <div id="winScreen">
+    <h1>GRATTIS!</h1>
+    <p>Du överlevde stormanfallen vid Verdun.<br><br>
+    Istället dog du av bakterieinfektion orsakad av råttbett när du tog en välförtjänt vila efter striden.</p>
+    <button onclick="location.reload()">SPELA IGEN</button>
+  </div>
+
+  <div id="gameOverScreen">
+    <h1>GAME OVER</h1>
+    <p>Vill du spela igen?</p>
+    <button onclick="location.reload()">JA, SPELA IGEN</button>
+  </div>
+
+  <div id="hud">Liv: <span id="lives">1</span> | Level: <span id="level">1</span></div>
+  <div id="levelUp">LEVEL 2</div>
+
+  <canvas id="gameCanvas" width="900" height="600"></canvas>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const startScreen = document.getElementById('startScreen');
+const winScreen = document.getElementById('winScreen');
+const gameOverScreen = document.getElementById('gameOverScreen');
+const questionScreen = document.getElementById('questionScreen');
+const levelUpEl = document.getElementById('levelUp');
+
+let gameRunning = false;
+let level = 1;
+let lives = 1;
+let player = { x: 820, y: 300, w: 18, h: 28, speed: 3.2 };
+let keys = {};
+let bullets = [];
+let playerBullets = [];
+let bunkers = [];
+let soldiers = [];
+let explosions = [];
+let barbedWires = [];
+let stormtroopers = [];
+let lastBunkerShot = 0;
+let lastSoldierShot = 0;
+let lastArtillery = 0;
+let lastEdgeArtillery = 0;
+let lastStormSpawn = 0;
+let lastExplosionSound = 0;
+let trenchReached = false;
+
+// ========== LJUD (endast explosioner + träff) ==========
+let audioCtx = null;
+let masterGain = null;
+
+function initAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.8;
+    masterGain.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume();
+  }
+}
+
+function playExplosionSound() {
+  initAudio();
+  const now = audioCtx.currentTime;
+
+  // Brus
+  const bufferSize = Math.floor(audioCtx.sampleRate * 0.5);
+  const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < bufferSize; i++) {
+    data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.2));
+  }
+
+  const noise = audioCtx.createBufferSource();
+  noise.buffer = buffer;
+
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(900, now);
+  filter.frequency.exponentialRampToValueAtTime(50, now + 0.4);
+
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0.5, now);
+  gain.gain.exponentialRampToValueAtTime(0.01, now + 0.45);
+
+  noise.connect(filter);
+  filter.connect(gain);
+  gain.connect(masterGain);
+  noise.start(now);
+  noise.stop(now + 0.45);
+
+  // Låg boom
+  const osc = audioCtx.createOscillator();
+  const oscGain = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(70, now);
+  osc.frequency.exponentialRampToValueAtTime(20, now + 0.35);
+  oscGain.gain.setValueAtTime(0.35, now);
+  oscGain.gain.exponentialRampToValueAtTime(0.01, now + 0.35);
+  osc.connect(oscGain);
+  oscGain.connect(masterGain);
+  osc.start(now);
+  osc.stop(now + 0.35);
+}
+
+function playHitSound() {
+  initAudio();
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(140, now);
+  osc.frequency.exponentialRampToValueAtTime(30, now + 0.3);
+  gain.gain.setValueAtTime(0.4, now);
+  gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+  osc.connect(gain);
+  gain.connect(masterGain);
+  osc.start(now);
+  osc.stop(now + 0.3);
+}
+
+// ========== SPELLOGIK ==========
+const questions = {
+  1: {
+    question: "När skedde slaget vid Verdun?",
+    correct: "1916",
+    wrong: ["1914", "1915", "1917"]
+  },
+  2: {
+    question: "Vilka anföll vem vid Verdun?",
+    correct: "Tyskland anföll Fransmännen",
+    wrong: ["Frankrike anföll Tyskland", "Storbritannien anföll Tyskland", "Tyskland anföll Ryssland"]
+  },
+  3: {
+    question: "Vad var målet med offensiven?",
+    correct: "Att tvinga fransmännen till sådant kostsamt försvar att armén förblödde och tappade slagkraft",
+    wrong: ["Att snabbt erövra Paris och vinna kriget", "Att erövra de franska koloniala hamnarna", "Att tvinga Storbritannien att lämna kriget"]
+  },
+  4: {
+    question: "Hur stora var förlusterna för båda sidor när slaget var över?",
+    correct: "Ca 1 miljon förlorade soldater",
+    wrong: ["Ca 200 000 förlorade soldater", "Ca 3 miljoner förlorade soldater", "Under 100 000 förlorade soldater"]
+  },
+  5: {
+    question: "Vem vann slaget?",
+    correct: "Ingen. Fronten rörde sig bara några kilometer, men till en oerhörd kostnad av människoliv",
+    wrong: ["Tyskland vann en klar seger", "Frankrike vann och drev tillbaka tyskarna långt", "Storbritannien avgjorde slaget med sina stridsvagnar"]
+  }
+};
+
+const trenchPath = [
+  {x: 140, y: 0}, {x: 180, y: 80}, {x: 130, y: 160}, {x: 190, y: 240},
+  {x: 140, y: 320}, {x: 185, y: 400}, {x: 135, y: 480}, {x: 175, y: 560}, {x: 150, y: 600}
+];
+
+function initBunkers() {
+  bunkers = [];
+  for (let i = 0; i < 5; i++) bunkers.push({ x: 40, y: 50 + i * 110, w: 50, h: 40 });
+}
+
+function initSoldiers() {
+  soldiers = [];
+  if (level >= 2) {
+    for (let i = 0; i < 4; i++) {
+      soldiers.push({ x: 155 + (i % 2) * 25, y: 90 + i * 120, w: 14, h: 22, alive: true, targetY: null, moving: false });
+    }
+  }
+}
+
+function initBarbedWire() {
+  barbedWires = [];
+  if (level >= 4) {
+    for (let i = 0; i < 8; i++) {
+      barbedWires.push({ x: 230 + Math.random() * 520, y: 40 + Math.random() * 480, w: player.w * 3, h: player.h * 3 });
+    }
+  }
+}
+
+function spawnStormtroopers() {
+  if (level < 5) return;
+  for (let i = 0; i < 3; i++) {
+    stormtroopers.push({ x: 150 + Math.random() * 40, y: 40 + Math.random() * 520, w: 16, h: 26, speed: 2.1 + Math.random() * 0.8 });
+  }
+}
+
+function askQuestion(lvl) {
+  startScreen.style.display = 'none';
+  winScreen.style.display = 'none';
+  gameOverScreen.style.display = 'none';
+  questionScreen.style.display = 'flex';
+
+  const q = questions[lvl];
+  document.getElementById('questionText').textContent = q.question;
+  document.getElementById('questionFeedback').textContent = '';
+
+  const options = [q.correct, ...q.wrong];
+  for (let i = options.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [options[i], options[j]] = [options[j], options[i]];
+  }
+
+  const optionsDiv = document.getElementById('options');
+  optionsDiv.innerHTML = '';
+  options.forEach(opt => {
+    const btn = document.createElement('button');
+    btn.textContent = opt;
+    btn.onclick = () => {
+      if (opt === q.correct) {
+        document.getElementById('questionFeedback').style.color = '#6f6';
+        document.getElementById('questionFeedback').textContent = 'Rätt svar!';
+        setTimeout(() => {
+          questionScreen.style.display = 'none';
+          if (lvl === 1) startGame();
+          else {
+            level = lvl;
+            resetLevel();
+            gameRunning = true;
+          }
+        }, 700);
+      } else {
+        document.getElementById('questionFeedback').style.color = '#f66';
+        document.getElementById('questionFeedback').textContent = 'Fel svar, försök igen!';
+      }
+    };
+    optionsDiv.appendChild(btn);
+  });
+}
+
+function startGame() {
+  level = 1;
+  lives = 1;
+  resetLevel();
+  gameRunning = true;
+  requestAnimationFrame(gameLoop);
+}
+
+function resetLevel() {
+  player.x = 820;
+  player.y = 300;
+  bullets = [];
+  playerBullets = [];
+  explosions = [];
+  stormtroopers = [];
+  trenchReached = false;
+  lastStormSpawn = Date.now();
+  initBunkers();
+  initSoldiers();
+  initBarbedWire();
+  document.getElementById('lives').textContent = lives;
+  document.getElementById('level').textContent = level;
+}
+
+function gameOver() {
+  gameRunning = false;
+  playHitSound();
+  gameOverScreen.style.display = 'flex';
+}
+
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (e.key === ' ' && gameRunning) {
+    playerBullets.push({ x: player.x, y: player.y + player.h / 2, w: 12, h: 3, speed: 8 });
+  }
+});
+document.addEventListener('keyup', e => keys[e.key] = false);
+
+function update() {
+  if (!gameRunning) return;
+
+  if (keys['ArrowUp'] || keys['w']) player.y -= player.speed;
+  if (keys['ArrowDown'] || keys['s']) player.y += player.speed;
+  if (keys['ArrowLeft'] || keys['a']) player.x -= player.speed;
+  if (keys['ArrowRight'] || keys['d']) player.x += player.speed;
+
+  player.x = Math.max(0, Math.min(canvas.width - player.w, player.x));
+  player.y = Math.max(0, Math.min(canvas.height - player.h, player.y));
+
+  for (let wire of barbedWires) {
+    if (rectCollision(player, wire)) { gameOver(); return; }
+  }
+
+  if (player.x < 200 && !trenchReached) {
+    trenchReached = true;
+    gameRunning = false;
+    if (level === 1) setTimeout(() => askQuestion(2), 400);
+    else if (level === 2) setTimeout(() => askQuestion(3), 400);
+    else if (level === 3) setTimeout(() => askQuestion(4), 400);
+    else if (level === 4) setTimeout(() => askQuestion(5), 400);
+    else if (level === 5) winScreen.style.display = 'flex';
+  }
+
+  const now = Date.now();
+
+  // Slumpvisa explosionsljud
+  if (now - lastExplosionSound > 1500 + Math.random() * 2000) {
+    lastExplosionSound = now;
+    playExplosionSound();
+  }
+
+  if (now - lastBunkerShot > 900) {
+    lastBunkerShot = now;
+    const b = bunkers[Math.floor(Math.random() * bunkers.length)];
+    bullets.push({ x: b.x + b.w, y: b.y + b.h/2, w: 18, h: 4, speed: 5 + level });
+  }
+
+  if (level >= 2 && now - lastSoldierShot > 450) {
+    lastSoldierShot = now;
+    const alive = soldiers.filter(s => s.alive && !s.moving);
+    if (alive.length) {
+      const s = alive[Math.floor(Math.random() * alive.length)];
+      s.targetY = 60 + Math.random() * 480;
+      s.moving = true;
+    }
+  }
+
+  soldiers.forEach(s => {
+    if (s.moving && s.alive) {
+      const dy = s.targetY - s.y;
+      if (Math.abs(dy) < 3) {
+        s.y = s.targetY;
+        s.moving = false;
+        bullets.push({ x: s.x + s.w, y: s.y + s.h/2, w: 14, h: 3, speed: 4.5 + level });
+      } else s.y += Math.sign(dy) * 2.8;
+    }
+  });
+
+  if (level >= 2 && now - lastEdgeArtillery > 600) {
+    lastEdgeArtillery = now;
+    explosions.push({ x: 220 + Math.random()*550, y: 15 + Math.random()*50, radius: 5, maxRadius: 50, life: 32 });
+    explosions.push({ x: 220 + Math.random()*550, y: 535 + Math.random()*50, radius: 5, maxRadius: 50, life: 32 });
+  }
+
+  if (level >= 3 && now - lastArtillery > 370) {
+    lastArtillery = now;
+    explosions.push({ x: 250 + Math.random()*500, y: 80 + Math.random()*440, radius: 5, maxRadius: 45, life: 30 });
+  }
+
+  if (level >= 5 && now - lastStormSpawn > 3000) {
+    lastStormSpawn = now;
+    spawnStormtroopers();
+  }
+
+  for (let i = stormtroopers.length - 1; i >= 0; i--) {
+    const st = stormtroopers[i];
+    st.x += st.speed;
+    if (st.x > canvas.width) { stormtroopers.splice(i, 1); continue; }
+    let hitWire = false;
+    for (let wire of barbedWires) if (rectCollision(st, wire)) { hitWire = true; break; }
+    if (hitWire) { stormtroopers.splice(i, 1); continue; }
+    if (rectCollision(st, player)) { gameOver(); return; }
+  }
+
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    bullets[i].x += bullets[i].speed;
+    if (bullets[i].x > canvas.width) { bullets.splice(i, 1); continue; }
+    if (rectCollision(bullets[i], player)) {
+      bullets.splice(i, 1);
+      lives--;
+      document.getElementById('lives').textContent = lives;
+      if (lives <= 0) gameOver();
+    }
+  }
+
+  for (let i = playerBullets.length - 1; i >= 0; i--) {
+    playerBullets[i].x -= playerBullets[i].speed;
+    if (playerBullets[i].x < 0) { playerBullets.splice(i, 1); continue; }
+    for (let s of soldiers) {
+      if (s.alive && rectCollision(playerBullets[i], s)) {
+        s.alive = false;
+        playerBullets.splice(i, 1);
+        break;
+      }
+    }
+    for (let j = stormtroopers.length - 1; j >= 0; j--) {
+      if (rectCollision(playerBullets[i], stormtroopers[j])) {
+        stormtroopers.splice(j, 1);
+        playerBullets.splice(i, 1);
+        break;
+      }
+    }
+  }
+
+  for (let i = explosions.length - 1; i >= 0; i--) {
+    let e = explosions[i];
+    e.radius += 1.8;
+    e.life--;
+    if (e.life <= 0) { explosions.splice(i, 1); continue; }
+    const dx = player.x + player.w/2 - e.x;
+    const dy = player.y + player.h/2 - e.y;
+    if (Math.sqrt(dx*dx + dy*dy) < e.radius + 10) {
+      lives--;
+      document.getElementById('lives').textContent = lives;
+      explosions.splice(i, 1);
+      if (lives <= 0) gameOver();
+    }
+  }
+}
+
+function rectCollision(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function draw() {
+  ctx.fillStyle = '#5c5346';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.strokeStyle = '#4a4338';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 40; i++) {
+    ctx.beginPath();
+    ctx.moveTo(Math.random()*900, Math.random()*600);
+    ctx.lineTo(Math.random()*900, Math.random()*600);
+    ctx.stroke();
+  }
+
+  barbedWires.forEach(wire => {
+    ctx.fillStyle = '#2a2520';
+    ctx.fillRect(wire.x, wire.y, wire.w, wire.h);
+    ctx.strokeStyle = '#8a7a60';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 6; i++) {
+      const yy = wire.y + 8 + i * 12;
+      ctx.beginPath();
+      ctx.moveTo(wire.x, yy);
+      ctx.lineTo(wire.x + wire.w, yy);
+      ctx.stroke();
+    }
+  });
+
+  ctx.beginPath();
+  ctx.moveTo(trenchPath[0].x, trenchPath[0].y);
+  for (let p of trenchPath) ctx.lineTo(p.x, p.y);
+  ctx.lineWidth = 28;
+  ctx.strokeStyle = '#2b2520';
+  ctx.stroke();
+  ctx.lineWidth = 20;
+  ctx.strokeStyle = '#3a322a';
+  ctx.stroke();
+
+  bunkers.forEach(b => {
+    ctx.fillStyle = '#3e352c';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = '#2a241c';
+    ctx.fillRect(b.x + 8, b.y + 8, 34, 12);
+  });
+
+  soldiers.forEach(s => {
+    if (!s.alive) return;
+    ctx.fillStyle = '#4a5c3a';
+    ctx.fillRect(s.x, s.y, s.w, s.h);
+    ctx.fillStyle = '#2c3522';
+    ctx.fillRect(s.x + 2, s.y - 6, 10, 8);
+  });
+
+  stormtroopers.forEach(st => {
+    ctx.fillStyle = '#2d3b28';
+    ctx.fillRect(st.x, st.y, st.w, st.h);
+    ctx.fillStyle = '#1a2218';
+    ctx.fillRect(st.x + 2, st.y - 7, 12, 9);
+  });
+
+  ctx.fillStyle = '#ff3333';
+  bullets.forEach(b => ctx.fillRect(b.x, b.y, b.w, b.h));
+  ctx.fillStyle = '#ffff66';
+  playerBullets.forEach(b => ctx.fillRect(b.x, b.y, b.w, b.h));
+
+  explosions.forEach(e => {
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.radius, 0, Math.PI*2);
+    ctx.fillStyle = `rgba(255,120,20,${e.life/30})`;
+    ctx.fill();
+  });
+
+  ctx.fillStyle = '#3d5c3a';
+  ctx.fillRect(player.x, player.y, player.w, player.h);
+  ctx.fillStyle = '#2a3d28';
+  ctx.fillRect(player.x + 3, player.y - 7, 12, 9);
+}
+
+function gameLoop() {
+  update();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+initBunkers();
+draw();
+</script>
+</body>
+</html>
